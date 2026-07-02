@@ -92,6 +92,48 @@ class S3IntegrationTest {
     }
 
     @Test
+    @Order(5)
+    void getObjectWithRangeReturnsPartialContent() {
+        given()
+            .header("Range", "bytes=6-10")
+        .when()
+            .get("/test-bucket/greeting.txt")
+        .then()
+            .statusCode(206)
+            .header("Content-Length", equalTo("5"))
+            .header("Content-Range", equalTo("bytes 6-10/20"))
+            .header("Accept-Ranges", equalTo("bytes"))
+            .body(equalTo("World"));
+    }
+
+    @Test
+    @Order(5)
+    void getObjectWithSuffixRangeReturnsPartialContent() {
+        given()
+            .header("Range", "bytes=-3")
+        .when()
+            .get("/test-bucket/greeting.txt")
+        .then()
+            .statusCode(206)
+            .header("Content-Length", equalTo("3"))
+            .header("Content-Range", equalTo("bytes 17-19/20"))
+            .body(equalTo("S3!"));
+    }
+
+    @Test
+    @Order(5)
+    void getObjectWithUnsatisfiableRangeReturns416() {
+        given()
+            .header("Range", "bytes=20-25")
+        .when()
+            .get("/test-bucket/greeting.txt")
+        .then()
+            .statusCode(416)
+            .header("Content-Range", equalTo("bytes */20"))
+            .body(containsString("InvalidRange"));
+    }
+
+    @Test
     @Order(6)
     void getObjectAttributes() {
         given()
@@ -119,6 +161,32 @@ class S3IntegrationTest {
             .header("x-amz-meta-owner", equalTo("team-a"))
             .header("x-amz-storage-class", equalTo("STANDARD_IA"))
             .header("x-amz-checksum-crc64nvme", notNullValue());
+    }
+
+    @Test
+    @Order(7)
+    void headObjectWithRangeReturnsRangeLength() {
+        given()
+            .header("Range", "bytes=6-10")
+        .when()
+            .head("/test-bucket/greeting.txt")
+        .then()
+            .statusCode(200)
+            .header("Content-Length", equalTo("5"))
+            .header("Accept-Ranges", equalTo("bytes"))
+            .header("ETag", notNullValue());
+    }
+
+    @Test
+    @Order(7)
+    void headObjectWithUnsatisfiableRangeReturns416() {
+        given()
+            .header("Range", "bytes=20-25")
+        .when()
+            .head("/test-bucket/greeting.txt")
+        .then()
+            .statusCode(416)
+            .header("Content-Range", equalTo("bytes */20"));
     }
 
     @Test

@@ -672,53 +672,25 @@ public class S3Controller {
                                         S3Object obj, String rangeHeader,
                                         ResponseHeaderOverrides overrides) {
         long totalSize = obj.getSize();
-        String rangeSpec = rangeHeader.substring("bytes=".length()).trim();
-
-        long start, end;
-        try {
-            int dash = rangeSpec.indexOf('-');
-            if (dash < 0) {
-                return invalidRangeResponse(totalSize);
-            }
-            String before = rangeSpec.substring(0, dash);
-            String after = rangeSpec.substring(dash + 1);
-            if (before.isEmpty() && after.isEmpty()) {
-                return invalidRangeResponse(totalSize);
-            }
-            if (before.isEmpty()) {
-                long suffix = Long.parseLong(after);
-                if (suffix <= 0) {
-                    return invalidRangeResponse(totalSize);
-                }
-                start = Math.max(0, totalSize - suffix);
-                end = totalSize - 1;
-            } else {
-                start = Long.parseLong(before);
-                end = after.isEmpty() ? totalSize - 1 : Math.min(Long.parseLong(after), totalSize - 1);
-            }
-        } catch (NumberFormatException e) {
-            return invalidRangeResponse(totalSize);
-        }
-
-        if (start < 0 || start >= totalSize || start > end) {
-            if (totalSize == 0 && rangeSpec.startsWith("-")) {
+        ByteRange range = parseByteRange(rangeHeader, totalSize);
+        if (range == null) {
+            if (totalSize == 0 && rangeHeader.substring("bytes=".length()).trim().startsWith("-")) {
                 return fullObjectResponse(bucket, key, versionId, obj, overrides);
             }
             return invalidRangeResponse(totalSize);
         }
 
-        long length = end - start + 1;
         StreamingOutput stream = output -> {
             try (InputStream input = s3Service.openObjectStream(bucket, key, versionId)) {
-                input.skipNBytes(start);
-                transferLimited(input, output, length);
+                input.skipNBytes(range.start());
+                transferLimited(input, output, range.length());
             }
         };
         var resp = Response.status(206)
                 .entity(stream)
                 .header("Content-Type", overrides.contentType() != null ? overrides.contentType() : obj.getContentType())
-                .header("Content-Length", length)
-                .header("Content-Range", "bytes " + start + "-" + end + "/" + totalSize)
+                .header("Content-Length", range.length())
+                .header("Content-Range", "bytes " + range.start() + "-" + range.end() + "/" + totalSize)
                 .header("ETag", obj.getETag())
                 .header("Last-Modified", RFC_822.format(obj.getLastModified()))
                 .header("Accept-Ranges", "bytes");
@@ -728,6 +700,51 @@ public class S3Controller {
         // includeChecksum=false: the stored checksum covers the whole object, not this range.
         appendObjectHeaders(resp, obj, overrides, false);
         return resp.build();
+    }
+
+    private record ByteRange(long start, long end) {
+        long length() {
+            return end - start + 1;
+        }
+    }
+
+    private ByteRange parseByteRange(String rangeHeader, long totalSize) {
+        if (rangeHeader == null || !rangeHeader.startsWith("bytes=")) {
+            return null;
+        }
+        String rangeSpec = rangeHeader.substring("bytes=".length()).trim();
+        try {
+            int dash = rangeSpec.indexOf('-');
+            if (dash < 0 || rangeSpec.indexOf(',', dash + 1) >= 0) {
+                return null;
+            }
+            String before = rangeSpec.substring(0, dash);
+            String after = rangeSpec.substring(dash + 1);
+            if (before.isEmpty() && after.isEmpty()) {
+                return null;
+            }
+
+            long start;
+            long end;
+            if (before.isEmpty()) {
+                long suffix = Long.parseLong(after);
+                if (suffix <= 0) {
+                    return null;
+                }
+                start = Math.max(0, totalSize - suffix);
+                end = totalSize - 1;
+            } else {
+                start = Long.parseLong(before);
+                end = after.isEmpty() ? totalSize - 1 : Math.min(Long.parseLong(after), totalSize - 1);
+            }
+
+            if (start < 0 || start >= totalSize || start > end) {
+                return null;
+            }
+            return new ByteRange(start, end);
+        } catch (NumberFormatException e) {
+            return null;
+        }
     }
 
     private static void transferLimited(InputStream input, java.io.OutputStream output, long bytes)
@@ -775,6 +792,7 @@ public class S3Controller {
                                @HeaderParam("If-None-Match") String ifNoneMatch,
                                @HeaderParam("If-Modified-Since") String ifModifiedSince,
                                @HeaderParam("If-Unmodified-Since") String ifUnmodifiedSince,
+                               @HeaderParam("Range") String rangeHeader,
                                @Context UriInfo uriInfo,
                                @Context HttpHeaders httpHeaders) {
         try {
@@ -796,9 +814,17 @@ public class S3Controller {
                 return xmlErrorResponse(new AwsException("InvalidRequest",
                         "Request specific response headers cannot be used for anonymous GET requests.", 400));
             }
+            long contentLength = obj.getSize();
+            if (rangeHeader != null && rangeHeader.startsWith("bytes=")) {
+                ByteRange range = parseByteRange(rangeHeader, obj.getSize());
+                if (range == null) {
+                    return invalidRangeResponse(obj.getSize());
+                }
+                contentLength = range.length();
+            }
             var resp = Response.ok()
                     .header("Content-Type", overrides.contentType() != null ? overrides.contentType() : obj.getContentType())
-                    .header("Content-Length", obj.getSize())
+                    .header("Content-Length", contentLength)
                     .header("ETag", obj.getETag())
                     .header("Last-Modified", RFC_822.format(obj.getLastModified()))
                     .header("Accept-Ranges", "bytes");
